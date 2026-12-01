@@ -55,6 +55,7 @@ The authenticated node-agent endpoints are:
 | Endpoint | Description |
 |---------:|:------------|
 | `POST /api/node-agent/tip` | Authenticated monotonic tip/heartbeat and observer diagnostics. |
+| `POST /api/node-agent/heartbeat` | Authenticated alias for the same tip/heartbeat contract. |
 | `POST /api/node-agent/ingest` | Authenticated monotonic trusted observations. |
 | `POST /api/node-agent/deposits` | Optional durable deposit-evidence receipt; never credits balances. |
 
@@ -84,6 +85,13 @@ The authenticated node-agent endpoints are:
 | `NODE_AGENT_TOKEN` | Shared secret for authenticated node-agent endpoints. | unset (required for node-agent access) |
 | `NODE_AGENT_STALE_SECONDS` | Trusted node-agent freshness window. | `120` |
 | `BTC_DEPOSIT_DB_PATH` | SQLite path for optional deposit evidence. Must be inside persistent storage. | unset (disabled) |
+
+The node agent may send either `X-Node-Agent-Token: <token>` or
+`Authorization: Bearer <token>`; it sends both to tolerate a proxy that drops
+one header. The adapter stores only bounded, non-secret liveness and recovery
+diagnostics. It never accepts Bitcoin RPC credentials, private keys or signing
+requests. `node_agent.connected`, observer readiness, reconciliation flags,
+checkpoint lag and recovery cursor/coverage are separate health signals.
 
 ## Running locally
 
@@ -133,6 +141,18 @@ mount, for example `/data/btc-deposits.sqlite`. The service deliberately
 returns `credit_enabled=false`; this adapter stores receipt evidence only and
 does not settle THR/THC/BTC balances.
 
+Required Railway variables for the authenticated heartbeat are:
+
+```
+NODE_AGENT_TOKEN=<same secret as local BTC_ADAPTER_NODE_AGENT_TOKEN>
+NODE_AGENT_STALE_SECONDS=120
+BTC_DEPOSIT_DB_PATH=        # leave unset while deposit ingest is disabled
+```
+
+Do not expose Bitcoin Core RPC/ZMQ on Railway. The local process remains the
+only component that talks to loopback Bitcoin Core, and settlement/credits
+remain disabled during reconciliation.
+
 The local node agent must use the same `NODE_AGENT_TOKEN` through its
 `BTC_ADAPTER_NODE_AGENT_TOKEN` variable. Never place the token in source,
 logs, screenshots, or public configuration. No Railway volume, variable, or
@@ -155,4 +175,3 @@ handling.
 
 This project is released under the MIT License.  See the `LICENSE`
 file for details.
-

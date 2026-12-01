@@ -130,9 +130,14 @@ async def require_node_agent(
     x_node_agent_token: Optional[str] = Header(None, alias="X-Node-Agent-Token"),
     authorization: Optional[str] = Header(None),
 ) -> None:
-    token = x_node_agent_token
-    if not token and authorization and authorization.startswith("Bearer "):
-        token = authorization[7:]
+    # Accept both forms because Railway/proxy layers may preserve one header
+    # more reliably than the other. Missing or malformed credentials remain
+    # a hard authentication failure.
+    token = (x_node_agent_token or "").strip()
+    if not token and authorization:
+        scheme, _, value = authorization.strip().partition(" ")
+        if scheme.lower() == "bearer":
+            token = value.strip()
     if not token or not _verify_node_agent_token(token):
         raise HTTPException(status_code=401, detail="Invalid or missing node agent token")
 
@@ -203,6 +208,41 @@ def _validate_node_agent_status(value: Any) -> Dict[str, Any]:
         if isinstance(value[source], bool) or not isinstance(value[source], int) or value[source] < 0:
             raise HTTPException(status_code=400, detail=f"status.{source} invalid")
         result[target] = value[source]
+
+    for source, target in {
+        "recovery_kind": "node_agent_recovery_kind",
+        "recovery_phase": "node_agent_recovery_phase",
+        "recovery_last_error": "node_agent_recovery_last_error",
+    }.items():
+        if source not in value or value[source] is None:
+            result[target] = None
+            continue
+        if not isinstance(value[source], str) or len(value[source].strip()) > 160:
+            raise HTTPException(status_code=400, detail=f"status.{source} invalid")
+        result[target] = value[source].strip() or None
+
+    for source, target in {
+        "recovery_cursor": "node_agent_recovery_cursor",
+        "recovery_processed": "node_agent_recovery_processed",
+        "recovery_total": "node_agent_recovery_total",
+    }.items():
+        if source not in value or value[source] is None:
+            result[target] = None
+            continue
+        result[target] = _strict_nonnegative_int(
+            value[source], f"status.{source}", maximum=2_000_000_000
+        )
+
+    for source, target in {
+        "recovery_coverage_complete": "node_agent_recovery_coverage_complete",
+        "mempool_coverage_complete": "node_agent_mempool_coverage_complete",
+        "historical_coverage_complete": "node_agent_historical_coverage_complete",
+        "watch_wallet_configured": "node_agent_watch_wallet_configured",
+    }.items():
+        if source in value:
+            if not isinstance(value[source], bool):
+                raise HTTPException(status_code=400, detail=f"status.{source} invalid")
+            result[target] = value[source]
     return result
 
 
@@ -437,8 +477,14 @@ async def node_agent_ingest(request: Request) -> Dict[str, Any]:
 
 
 @app.post("/api/node-agent/tip", dependencies=[Depends(require_node_agent)])
+@app.post("/api/node-agent/heartbeat", dependencies=[Depends(require_node_agent)])
 async def node_agent_push_tip(request: Request) -> Dict[str, Any]:
-    """Accept a validated tip atomically with its monotonic sequence."""
+    """Accept a validated tip/heartbeat atomically with its sequence.
+
+    ``/heartbeat`` is an operational alias. Both routes use the same
+    authenticated monotonic trusted store; the alias is not a public
+    unauthenticated liveness endpoint.
+    """
     content_length = request.headers.get("content-length")
     if content_length and int(content_length) > INGEST_MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail=f"Body exceeds {INGEST_MAX_BODY_BYTES} bytes")
@@ -583,6 +629,24 @@ async def health() -> Dict[str, Any]:
                                 if _trusted.get("deposit_delivery_ready") is not None else None),
             "financial_settlement_ready": (_trusted.get("financial_settlement_ready").value
                                             if _trusted.get("financial_settlement_ready") is not None else False),
+            "recovery_kind": (_trusted.get("node_agent_recovery_kind").value
+                               if _trusted.get("node_agent_recovery_kind") is not None else None),
+            "recovery_phase": (_trusted.get("node_agent_recovery_phase").value
+                                if _trusted.get("node_agent_recovery_phase") is not None else None),
+            "recovery_cursor": (_trusted.get("node_agent_recovery_cursor").value
+                                if _trusted.get("node_agent_recovery_cursor") is not None else None),
+            "recovery_processed": (_trusted.get("node_agent_recovery_processed").value
+                                    if _trusted.get("node_agent_recovery_processed") is not None else None),
+            "recovery_total": (_trusted.get("node_agent_recovery_total").value
+                               if _trusted.get("node_agent_recovery_total") is not None else None),
+            "recovery_coverage_complete": (_trusted.get("node_agent_recovery_coverage_complete").value
+                                            if _trusted.get("node_agent_recovery_coverage_complete") is not None else None),
+            "mempool_coverage_complete": (_trusted.get("node_agent_mempool_coverage_complete").value
+                                           if _trusted.get("node_agent_mempool_coverage_complete") is not None else None),
+            "historical_coverage_complete": (_trusted.get("node_agent_historical_coverage_complete").value
+                                              if _trusted.get("node_agent_historical_coverage_complete") is not None else None),
+            "watch_wallet_configured": (_trusted.get("node_agent_watch_wallet_configured").value
+                                         if _trusted.get("node_agent_watch_wallet_configured") is not None else None),
         },
         "upstreams": {
             "reachable": upstreams_reachable,
@@ -711,6 +775,20 @@ async def get_tip_status() -> Dict[str, Any]:
                                if _trusted.get("node_agent_checkpoint_lag") is not None else None),
             "financial_settlement_ready": (_trusted.get("financial_settlement_ready").value
                                             if _trusted.get("financial_settlement_ready") is not None else False),
+            "recovery_phase": (_trusted.get("node_agent_recovery_phase").value
+                                if _trusted.get("node_agent_recovery_phase") is not None else None),
+            "recovery_cursor": (_trusted.get("node_agent_recovery_cursor").value
+                                if _trusted.get("node_agent_recovery_cursor") is not None else None),
+            "recovery_processed": (_trusted.get("node_agent_recovery_processed").value
+                                    if _trusted.get("node_agent_recovery_processed") is not None else None),
+            "recovery_total": (_trusted.get("node_agent_recovery_total").value
+                               if _trusted.get("node_agent_recovery_total") is not None else None),
+            "reconciliation_coverage_complete": (_trusted.get("node_agent_recovery_coverage_complete").value
+                                                  if _trusted.get("node_agent_recovery_coverage_complete") is not None else None),
+            "mempool_coverage_complete": (_trusted.get("node_agent_mempool_coverage_complete").value
+                                           if _trusted.get("node_agent_mempool_coverage_complete") is not None else None),
+            "historical_coverage_complete": (_trusted.get("node_agent_historical_coverage_complete").value
+                                              if _trusted.get("node_agent_historical_coverage_complete") is not None else None),
         },
     }
 
@@ -721,4 +799,3 @@ if __name__ == "__main__":
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run("main:app", host=host, port=port, reload=False)
-
