@@ -221,6 +221,113 @@ async def test_tip_push_valid(transport):
 
 @pytest.mark.anyio
 @patch("main.NODE_AGENT_TOKEN", "test-secret-token")
+async def test_tip_push_publishes_reconciliation_diagnostics(transport):
+    headers = {"X-Node-Agent-Token": "test-secret-token"}
+    payload = {
+        "sequence": 4,
+        "height": 870123,
+        "hash": "a" * 64,
+        "status": {
+            "mode": "degraded_reconciliation_required",
+            "observer_configured": True,
+            "observer_ready": False,
+            "reconciliation_required": True,
+            "checkpoint_height": 870120,
+            "checkpoint_lag": 3,
+            "outbox_blocked": True,
+            "deposit_delivery_ready": False,
+            "financial_settlement_ready": False,
+        },
+    }
+    with patch(
+        "main._fetch_from_upstreams", new_callable=AsyncMock, return_value="870123"
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/api/node-agent/tip", json=payload, headers=headers)
+            health = await ac.get("/api/health")
+            tip_status = await ac.get("/api/tip/status")
+    assert resp.status_code == 200
+    assert health.json()["node_agent"]["mode"] == "degraded_reconciliation_required"
+    assert health.json()["node_agent"]["checkpoint_lag"] == 3
+    assert health.json()["node_agent"]["financial_settlement_ready"] is False
+    assert tip_status.json()["node_agent_status"]["reconciliation_required"] is True
+
+
+@pytest.mark.anyio
+@patch("main.NODE_AGENT_TOKEN", "test-secret-token")
+async def test_heartbeat_alias_accepts_bearer_header_and_exposes_recovery_state(transport):
+    headers = {"Authorization": "  bEaReR test-secret-token  "}
+    payload = {
+        "sequence": 7,
+        "height": 978316,
+        "hash": "a" * 64,
+        "status": {
+            "mode": "degraded_reconciliation_required",
+            "node_connected": True,
+            "observer_ready": False,
+            "reconciliation_required": True,
+            "recovery_kind": "mempool",
+            "recovery_phase": "mempool_scanning",
+            "recovery_cursor": 5000,
+            "recovery_processed": 5000,
+            "recovery_total": 100000,
+            "recovery_coverage_complete": False,
+            "mempool_coverage_complete": False,
+            "historical_coverage_complete": False,
+            "watch_wallet_configured": True,
+            "financial_settlement_ready": False,
+        },
+    }
+    with patch(
+        "main._fetch_from_upstreams", new_callable=AsyncMock, return_value="978316"
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/api/node-agent/heartbeat", json=payload, headers=headers)
+            health = await ac.get("/api/health")
+            tip_status = await ac.get("/api/tip/status")
+    assert resp.status_code == 200
+    body = health.json()["node_agent"]
+    assert body["connected"] is True
+    assert body["recovery_phase"] == "mempool_scanning"
+    assert body["recovery_total"] == 100000
+    assert body["mempool_coverage_complete"] is False
+    assert tip_status.json()["node_agent_status"]["recovery_cursor"] == 5000
+
+
+@pytest.mark.anyio
+@patch("main.NODE_AGENT_TOKEN", "test-secret-token")
+async def test_heartbeat_alias_rejects_invalid_bearer_without_sequence_change(transport):
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            "/api/node-agent/heartbeat",
+            json={"sequence": 1, "height": 978316},
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+    assert resp.status_code == 401
+    assert _trusted.sequence == 0
+
+
+@pytest.mark.anyio
+@patch("main.NODE_AGENT_TOKEN", "test-secret-token")
+async def test_tip_push_rejects_invalid_status_without_consuming_sequence(transport):
+    headers = {"X-Node-Agent-Token": "test-secret-token"}
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        bad = await ac.post(
+            "/api/node-agent/tip",
+            json={
+                "sequence": 4,
+                "height": 870123,
+                "hash": "a" * 64,
+                "status": {"checkpoint_lag": -1},
+            },
+            headers=headers,
+        )
+    assert bad.status_code == 400
+    assert _trusted.sequence == 0
+
+
+@pytest.mark.anyio
+@patch("main.NODE_AGENT_TOKEN", "test-secret-token")
 async def test_tip_push_requires_sequence(transport):
     headers = {"X-Node-Agent-Token": "test-secret-token"}
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -595,6 +702,33 @@ async def test_invalid_tip_does_not_consume_sequence(transport):
         )
         assert good.status_code == 200
         assert _trusted.sequence == 8
+
+
+@pytest.mark.anyio
+@patch("main.NODE_AGENT_TOKEN", "test-secret-token")
+async def test_tip_push_duplicate_and_stale_sequences_are_rejected(transport):
+    headers = {"X-Node-Agent-Token": "test-secret-token"}
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        first = await ac.post(
+            "/api/node-agent/tip",
+            json={"sequence": 10, "height": 870000, "hash": "a" * 64},
+            headers=headers,
+        )
+        duplicate = await ac.post(
+            "/api/node-agent/tip",
+            json={"sequence": 10, "height": 870001, "hash": "b" * 64},
+            headers=headers,
+        )
+        stale = await ac.post(
+            "/api/node-agent/tip",
+            json={"sequence": 9, "height": 870002, "hash": "c" * 64},
+            headers=headers,
+        )
+    assert first.status_code == 200
+    assert duplicate.status_code == 409
+    assert stale.status_code == 409
+    assert _trusted.sequence == 10
+    assert _trusted.get_tip_height() == 870000
 
 
 def _deposit_payload():
