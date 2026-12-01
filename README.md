@@ -27,6 +27,11 @@ third‑party provider.
   second is configurable via `RATE_LIMIT_RPS`.
 - **Health endpoint.**  A basic `/api/health` endpoint reports the
   service status for monitoring.
+- **Authenticated node-agent diagnostics.**  The private node-agent tip
+  endpoint accepts a monotonic sequence and read-only observer status. It
+  exposes node connectivity, observer readiness, reconciliation state,
+  checkpoint lag, and settlement readiness without accepting private keys or
+  applying balances.
 
 ## Endpoints
 
@@ -44,6 +49,14 @@ equivalent routes of the Blockstream API:
 | `GET /api/address/{address}/utxo` | Returns the list of unspent outputs for the given address. |
 | `GET /api/address/{address}/txs` | Returns a list of transactions for the given address (both confirmed and unconfirmed). |
 | `GET /api/address/{address}/txs/mempool` | Returns unconfirmed transactions in the mempool for the given address. |
+
+The authenticated node-agent endpoints are:
+
+| Endpoint | Description |
+|---------:|:------------|
+| `POST /api/node-agent/tip` | Authenticated monotonic tip/heartbeat and observer diagnostics. |
+| `POST /api/node-agent/ingest` | Authenticated monotonic trusted observations. |
+| `POST /api/node-agent/deposits` | Optional durable deposit-evidence receipt; never credits balances. |
 
 ### Notes
 
@@ -68,6 +81,9 @@ equivalent routes of the Blockstream API:
 | `RATE_LIMIT_RPS` | Maximum number of requests per second to send to upstreams.  0 disables rate limiting. | `5` |
 | `HOST` | Network interface to bind. | `0.0.0.0` |
 | `PORT` | Port to listen on. | `8000` |
+| `NODE_AGENT_TOKEN` | Shared secret for authenticated node-agent endpoints. | unset (required for node-agent access) |
+| `NODE_AGENT_STALE_SECONDS` | Trusted node-agent freshness window. | `120` |
+| `BTC_DEPOSIT_DB_PATH` | SQLite path for optional deposit evidence. Must be inside persistent storage. | unset (disabled) |
 
 ## Running locally
 
@@ -111,6 +127,18 @@ CACHE_TTL=60
 RATE_LIMIT_RPS=10
 ```
 
+For the Thronos BTC adapter, keep deposit ingest disabled until Railway has a
+persistent volume mounted. Then set `BTC_DEPOSIT_DB_PATH` to a path inside the
+mount, for example `/data/btc-deposits.sqlite`. The service deliberately
+returns `credit_enabled=false`; this adapter stores receipt evidence only and
+does not settle THR/THC/BTC balances.
+
+The local node agent must use the same `NODE_AGENT_TOKEN` through its
+`BTC_ADAPTER_NODE_AGENT_TOKEN` variable. Never place the token in source,
+logs, screenshots, or public configuration. No Railway volume, variable, or
+deployment is changed by the reconciliation fix until the operator approves
+it separately.
+
 ### Render example
 
 Create a new web service on Render, point it to this repository and
@@ -127,3 +155,4 @@ handling.
 
 This project is released under the MIT License.  See the `LICENSE`
 file for details.
+

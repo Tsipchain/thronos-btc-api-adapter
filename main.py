@@ -161,6 +161,51 @@ def _bounded_text(value: Any, field: str, maximum: int) -> str:
     return result
 
 
+def _validate_node_agent_status(value: Any) -> Dict[str, Any]:
+    """Normalize read-only observer diagnostics carried by a tip heartbeat."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="status must be an object")
+
+    mode = value.get("mode", "healthy")
+    if mode not in {
+        "healthy",
+        "degraded_reconciliation_required",
+        "degraded_outbox_blocked",
+    }:
+        raise HTTPException(status_code=400, detail="status.mode invalid")
+
+    result: Dict[str, Any] = {"node_agent_mode": mode}
+    bool_fields = {
+        "node_connected": "node_connected",
+        "observer_configured": "observer_configured",
+        "observer_ready": "observer_ready",
+        "reconciliation_required": "reconciliation_required",
+        "outbox_blocked": "outbox_blocked",
+        "delivery_enabled": "delivery_enabled",
+        "deposit_delivery_ready": "deposit_delivery_ready",
+        "financial_settlement_ready": "financial_settlement_ready",
+    }
+    for source, target in bool_fields.items():
+        if source in value:
+            if not isinstance(value[source], bool):
+                raise HTTPException(status_code=400, detail=f"status.{source} invalid")
+            result[target] = value[source]
+
+    for source, target in {
+        "checkpoint_height": "node_agent_checkpoint_height",
+        "checkpoint_lag": "node_agent_checkpoint_lag",
+    }.items():
+        if source not in value or value[source] is None:
+            result[target] = None
+            continue
+        if isinstance(value[source], bool) or not isinstance(value[source], int) or value[source] < 0:
+            raise HTTPException(status_code=400, detail=f"status.{source} invalid")
+        result[target] = value[source]
+    return result
+
+
 def _validate_deposit_payload(body: Any) -> Dict[str, Any]:
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Body must be a JSON object")
@@ -430,6 +475,9 @@ async def node_agent_push_tip(request: Request) -> Dict[str, Any]:
         if height is not None:
             items[f"block_height:{height}"] = normalized
 
+    status_items = _validate_node_agent_status(body.get("status"))
+    items.update(status_items)
+
     if not items:
         raise HTTPException(status_code=400, detail="Tip payload contains no chain data")
 
@@ -517,6 +565,24 @@ async def health() -> Dict[str, Any]:
             "connected": _trusted.is_connected,
             "tip_height": trusted_tip,
             "sequence": _trusted.sequence,
+            "mode": (_trusted.get("node_agent_mode").value
+                     if _trusted.get("node_agent_mode") is not None else None),
+            "observer_configured": (_trusted.get("observer_configured").value
+                                     if _trusted.get("observer_configured") is not None else None),
+            "observer_ready": (_trusted.get("observer_ready").value
+                                if _trusted.get("observer_ready") is not None else None),
+            "reconciliation_required": (_trusted.get("reconciliation_required").value
+                                         if _trusted.get("reconciliation_required") is not None else None),
+            "checkpoint_height": (_trusted.get("node_agent_checkpoint_height").value
+                                   if _trusted.get("node_agent_checkpoint_height") is not None else None),
+            "checkpoint_lag": (_trusted.get("node_agent_checkpoint_lag").value
+                               if _trusted.get("node_agent_checkpoint_lag") is not None else None),
+            "outbox_blocked": (_trusted.get("outbox_blocked").value
+                               if _trusted.get("outbox_blocked") is not None else None),
+            "delivery_ready": (_trusted.get("deposit_delivery_ready").value
+                                if _trusted.get("deposit_delivery_ready") is not None else None),
+            "financial_settlement_ready": (_trusted.get("financial_settlement_ready").value
+                                            if _trusted.get("financial_settlement_ready") is not None else False),
         },
         "upstreams": {
             "reachable": upstreams_reachable,
@@ -530,6 +596,7 @@ async def health() -> Dict[str, Any]:
         },
         "deposit_ingest": {
             "configured": _deposit_store is not None,
+            "persistent_storage_configured": _deposit_store is not None,
             "accepted_events": _deposit_store.count() if _deposit_store is not None else 0,
             "credit_enabled": False,
         },
@@ -630,6 +697,21 @@ async def get_tip_status() -> Dict[str, Any]:
         "upstream": upstream_tip,
         "authoritative": trusted_tip if trusted_tip is not None else upstream_tip,
         "source": "node_agent" if trusted_tip is not None else "upstream",
+        "node_agent_status": {
+            "connected": _trusted.is_connected,
+            "mode": (_trusted.get("node_agent_mode").value
+                     if _trusted.get("node_agent_mode") is not None else None),
+            "observer_ready": (_trusted.get("observer_ready").value
+                                if _trusted.get("observer_ready") is not None else None),
+            "reconciliation_required": (_trusted.get("reconciliation_required").value
+                                         if _trusted.get("reconciliation_required") is not None else None),
+            "checkpoint_height": (_trusted.get("node_agent_checkpoint_height").value
+                                   if _trusted.get("node_agent_checkpoint_height") is not None else None),
+            "checkpoint_lag": (_trusted.get("node_agent_checkpoint_lag").value
+                               if _trusted.get("node_agent_checkpoint_lag") is not None else None),
+            "financial_settlement_ready": (_trusted.get("financial_settlement_ready").value
+                                            if _trusted.get("financial_settlement_ready") is not None else False),
+        },
     }
 
 
@@ -639,3 +721,4 @@ if __name__ == "__main__":
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run("main:app", host=host, port=port, reload=False)
+
