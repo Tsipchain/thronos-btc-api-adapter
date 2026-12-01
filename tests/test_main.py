@@ -239,10 +239,13 @@ async def test_tip_push_publishes_reconciliation_diagnostics(transport):
             "financial_settlement_ready": False,
         },
     }
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        resp = await ac.post("/api/node-agent/tip", json=payload, headers=headers)
-        health = await ac.get("/api/health")
-        tip_status = await ac.get("/api/tip/status")
+    with patch(
+        "main._fetch_from_upstreams", new_callable=AsyncMock, return_value="870123"
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/api/node-agent/tip", json=payload, headers=headers)
+            health = await ac.get("/api/health")
+            tip_status = await ac.get("/api/tip/status")
     assert resp.status_code == 200
     assert health.json()["node_agent"]["mode"] == "degraded_reconciliation_required"
     assert health.json()["node_agent"]["checkpoint_lag"] == 3
@@ -275,10 +278,13 @@ async def test_heartbeat_alias_accepts_bearer_header_and_exposes_recovery_state(
             "financial_settlement_ready": False,
         },
     }
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        resp = await ac.post("/api/node-agent/heartbeat", json=payload, headers=headers)
-        health = await ac.get("/api/health")
-        tip_status = await ac.get("/api/tip/status")
+    with patch(
+        "main._fetch_from_upstreams", new_callable=AsyncMock, return_value="978316"
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/api/node-agent/heartbeat", json=payload, headers=headers)
+            health = await ac.get("/api/health")
+            tip_status = await ac.get("/api/tip/status")
     assert resp.status_code == 200
     body = health.json()["node_agent"]
     assert body["connected"] is True
