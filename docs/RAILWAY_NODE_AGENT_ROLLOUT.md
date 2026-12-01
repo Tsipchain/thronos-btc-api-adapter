@@ -16,7 +16,9 @@ The production service is:
 - Environment: `production`
 - Source branch: `main`
 - Custom domain: `btc-api.thronoschain.org`
-- Current deployment: record the active deployment ID and commit before rollout
+- Current deployment: `2b4ec2e7-e683-4cba-b263-5a8c4e0681b6`
+  (`SUCCESS`, commit `4e8ee630314806dd8b801b9b3f90f89310d0d568`). This is the
+  rollback target for the next controlled rollout.
 
 The adapter must be treated as **not compatible** until the deployed OpenAPI
 document contains both:
@@ -25,8 +27,23 @@ document contains both:
 - `POST /api/node-agent/heartbeat` (operational alias)
 
 The local Core node agent currently publishes to `/api/node-agent/tip`. The
-alias is provided for diagnostics and controlled fallback; both routes use the
-same authenticated monotonic sequence store.
+  alias is provided for diagnostics and controlled fallback; both routes use the
+  same authenticated monotonic sequence store.
+
+## Merge gate: adapter sequence durability
+
+The current PR implementation keeps the adapter's `TrustedStore` high-water
+sequence in process memory. Railway production has no volume mounted for this
+service and does not define an adapter state database path. Therefore a
+redeploy resets the adapter high-water mark to zero. Core's SQLite sequence is
+durable, but that does not make the adapter-side replay barrier durable.
+
+This is a **blocking gate** for merge and deployment. Until a follow-up change
+adds a durable adapter sequence store (and a Railway volume or managed durable
+store) with crash-safe commit semantics, the adapter cannot prove that a stale
+or conflicting observer payload will be rejected after restart. Do not solve
+this by resetting Core's sequence, deleting SQLite, or accepting a lower
+sequence after deployment.
 
 ## Safety gates before deployment
 
@@ -46,16 +63,19 @@ same authenticated monotonic sequence store.
    - no signing or payout service is connected;
    - no Bitcoin Core RPC/ZMQ endpoint is exposed publicly.
 
-5. A Railway volume is not required for this heartbeat-only rollout. Before
-   enabling deposit evidence ingest, mount persistent storage and set
-   `BTC_DEPOSIT_DB_PATH` inside that mount, for example
-   `/data/btc-deposits.sqlite`.
+5. A Railway volume is not required for an isolated, non-authoritative
+   liveness probe, but it is required before this adapter is trusted as the
+   monotonic observer endpoint. Before merge/deployment, mount persistent
+   storage and configure a durable adapter state path. Before enabling deposit
+   evidence ingest, also set `BTC_DEPOSIT_DB_PATH` inside that mount, for
+   example `/data/btc-deposits.sqlite`.
 
 ## Controlled deployment
 
-1. Merge PR #9 only after its CI is green and the reviewer confirms that the
-   adapter changes are limited to authentication compatibility, monotonic
-   trusted data, and non-secret recovery diagnostics.
+1. Do not merge PR #9 while the adapter sequence-durability gate above is
+   open. After the durable store change, merge only after its CI is green and
+   the reviewer confirms that the adapter changes are limited to authentication
+   compatibility, monotonic trusted data, and non-secret recovery diagnostics.
 2. Wait for Railway to build and deploy the new `main` commit. Do not accept a
    staged change or redeploy an older snapshot by accident.
 3. Confirm the deployment is `SUCCESS`, one replica is running, and there is no
@@ -129,9 +149,14 @@ The body uses the same contract on `/tip` and `/heartbeat`:
 }
 ```
 
-The sequence is a durable observer counter. Retries reuse the same sequence
-and payload. A `409` means duplicate or stale sequence; do not reset the local
-SQLite counter and do not invent a higher number manually.
+Core's SQLite sequence is the durable observer counter. The adapter must also
+persist its accepted high-water mark before this rollout can be trusted.
+Retries reuse the same sequence and payload. A `409` means duplicate or stale
+sequence; do not reset the local SQLite counter and do not invent a higher
+number manually. After an adapter restart, the first accepted sequence must be
+at least the persisted pre-restart high-water mark; otherwise the adapter must
+remain degraded and reject observer evidence until an operator-approved
+reconciliation establishes continuity.
 
 ## HTTP 403/401/404 diagnostics
 
@@ -169,3 +194,12 @@ changing sequence numbers or deleting databases.
 
 The adapter rollback is independent of Bitcoin Core. The local node remains
 read-only and no financial operation is enabled by either rollout or rollback.
+
+## Current audit result
+
+As of the current production audit, the adapter service has no attached
+Railway volume, no durable state path, and the live deployment is the old
+deployment listed above. PR #9 is therefore **not merge-authorized** despite
+CI success. Deposit ingest remains unconfigured, credits remain disabled, and
+the existing authentication token must remain unchanged. Core PR #997 and
+Earn PR #998 are separate release tracks.
